@@ -84,7 +84,6 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
@@ -307,8 +306,8 @@ public class BigQueryStatement extends BigQueryNoOpsStatement {
     logQueryExecutionStart(sql);
     QueryJobConfiguration.Builder jobConfiguration = getJobConfig(sql);
     jobConfiguration = applyParametersIfPresent(jobConfiguration);
-    jobConfiguration = setDestinationDatasetAndTableInJobConfig(jobConfiguration);
-    runQuery(sql, jobConfiguration.build());
+    String destinationDatasetLocation = configureDestinationDatasetAndTable(jobConfiguration);
+    runQuery(sql, jobConfiguration.build(), destinationDatasetLocation);
 
     if (!isSingularResultSet()) {
       throw new BigQueryJdbcException(
@@ -365,10 +364,11 @@ public class BigQueryStatement extends BigQueryNoOpsStatement {
     logQueryExecutionStart(sql);
     QueryJobConfiguration.Builder jobConfiguration = getJobConfig(sql);
     jobConfiguration = applyParametersIfPresent(jobConfiguration);
+    String destinationDatasetLocation = null;
     if (isLargeResultsEnabled() && getQueryType(jobConfiguration.build(), null) == SqlType.SELECT) {
-      jobConfiguration = setDestinationDatasetAndTableInJobConfig(jobConfiguration);
+      destinationDatasetLocation = configureDestinationDatasetAndTable(jobConfiguration);
     }
-    runQuery(sql, jobConfiguration.build());
+    runQuery(sql, jobConfiguration.build(), destinationDatasetLocation);
     return getCurrentResultSet() != null;
   }
 
@@ -621,14 +621,27 @@ public class BigQueryStatement extends BigQueryNoOpsStatement {
   }
 
   @InternalApi
-  ExecuteResult executeJob(QueryJobConfiguration jobConfiguration)
+  ExecuteResult executeJob(
+      QueryJobConfiguration jobConfiguration, String destinationDatasetLocation)
       throws InterruptedException, BigQueryException, BigQueryJdbcException {
     LOG.finer("++enter++");
     Job job = null;
-    // Location is not properly passed from the connection,
-    // so we need to explicitly set it;
-    // Do not set custom JobId here or it will disable jobless queries.
-    JobId jobId = JobId.newBuilder().setLocation(connection.getLocation()).build();
+    // Location is not properly passed from the connection, so we need to explicitly set it.
+    // Only populate a client JobId when destinationTable != null (which already disables jobless
+    // fast query), making jobs.insert retries idempotent for WRITE_EMPTY temp tables.
+    // Fall back to the destination dataset's location when connection.getLocation() is unset so
+    // BigQueryImpl.create()'s 409 retry recovery queries jobs.get in the right region.
+    String location = connection.getLocation();
+    if ((location == null || location.isEmpty())
+        && destinationDatasetLocation != null
+        && !destinationDatasetLocation.isEmpty()) {
+      location = destinationDatasetLocation;
+    }
+    JobId.Builder jobIdBuilder = JobId.newBuilder().setLocation(location);
+    if (jobConfiguration.getDestinationTable() != null) {
+      jobIdBuilder.setJob(generateJobId());
+    }
+    JobId jobId = jobIdBuilder.build();
     Object result = bigQuery.queryWithTimeout(jobConfiguration, jobId, null);
     if (result instanceof TableResult) {
       TableResult tableResult = (TableResult) result;
@@ -707,6 +720,12 @@ public class BigQueryStatement extends BigQueryNoOpsStatement {
    */
   @InternalApi
   void runQuery(String query, QueryJobConfiguration jobConfiguration) throws SQLException {
+    runQuery(query, jobConfiguration, null);
+  }
+
+  private void runQuery(
+      String query, QueryJobConfiguration jobConfiguration, String destinationDatasetLocation)
+      throws SQLException {
     LOG.finer("++enter++");
     LOG.fine("Run Query started");
 
@@ -722,7 +741,7 @@ public class BigQueryStatement extends BigQueryNoOpsStatement {
 
     try {
       resetStatementFields();
-      ExecuteResult executeResult = executeJob(jobConfiguration);
+      ExecuteResult executeResult = executeJob(jobConfiguration, destinationDatasetLocation);
       StatementType statementType = getStatementType(executeResult);
 
       this.currentExecutionBuilder.setStatementType(
@@ -781,28 +800,36 @@ public class BigQueryStatement extends BigQueryNoOpsStatement {
     return destinationDataset != null || destinationTable != null;
   }
 
-  QueryJobConfiguration.Builder setDestinationDatasetAndTableInJobConfig(
+  private String configureDestinationDatasetAndTable(
       QueryJobConfiguration.Builder jobConfigurationBuilder) throws BigQueryJdbcException {
-    String destinationTable = this.querySettings.getDestinationTable();
+    String configuredDestinationTable = this.querySettings.getDestinationTable();
     String destinationDataset = this.querySettings.getDestinationDataset();
-    if (destinationDataset != null || destinationTable != null) {
-      if (destinationDataset != null) {
-        checkIfDatasetExistElseCreate(destinationDataset);
-      }
-      if (getUseLegacySql() && destinationDataset == null) {
-        checkIfDatasetExistElseCreate(DEFAULT_DATASET_NAME);
-        destinationDataset = DEFAULT_DATASET_NAME;
-      }
-      if (destinationTable == null) {
-        destinationTable = getDefaultDestinationTable();
-      }
-      return jobConfigurationBuilder
-          .setAllowLargeResults(this.querySettings.getAllowLargeResults())
-          .setDestinationTable(TableId.of(destinationDataset, destinationTable))
-          .setCreateDisposition(JobInfo.CreateDisposition.CREATE_IF_NEEDED)
-          .setWriteDisposition(JobInfo.WriteDisposition.WRITE_TRUNCATE);
+    if (destinationDataset == null && configuredDestinationTable == null) {
+      return null;
     }
-    return jobConfigurationBuilder;
+
+    String datasetLocation = null;
+    if (destinationDataset != null) {
+      datasetLocation = checkIfDatasetExistElseCreate(destinationDataset);
+    } else if (getUseLegacySql()) {
+      datasetLocation = checkIfDatasetExistElseCreate(DEFAULT_DATASET_NAME);
+      destinationDataset = DEFAULT_DATASET_NAME;
+    }
+
+    boolean isGeneratedTempTable = (configuredDestinationTable == null);
+    String targetTableName =
+        isGeneratedTempTable ? getDefaultDestinationTable() : configuredDestinationTable;
+    JobInfo.WriteDisposition writeDisposition =
+        isGeneratedTempTable
+            ? JobInfo.WriteDisposition.WRITE_EMPTY
+            : JobInfo.WriteDisposition.WRITE_TRUNCATE;
+
+    jobConfigurationBuilder
+        .setAllowLargeResults(this.querySettings.getAllowLargeResults())
+        .setDestinationTable(TableId.of(destinationDataset, targetTableName))
+        .setCreateDisposition(JobInfo.CreateDisposition.CREATE_IF_NEEDED)
+        .setWriteDisposition(writeDisposition);
+    return datasetLocation;
   }
 
   Job getNextJob() {
@@ -1697,25 +1724,28 @@ public class BigQueryStatement extends BigQueryNoOpsStatement {
     return this.querySettings.isEnableTimestampPicos();
   }
 
-  private void checkIfDatasetExistElseCreate(String datasetName) throws BigQueryJdbcException {
+  private String checkIfDatasetExistElseCreate(String datasetName) throws BigQueryJdbcException {
     Dataset dataset = bigQuery.getDataset(DatasetId.of(datasetName));
-    if (dataset == null) {
-      LOG.info("Creating a hidden dataset: %s ", datasetName);
-      DatasetInfo.Builder datasetInfoBuilder =
-          DatasetInfo.newBuilder(datasetName)
-              .setDefaultTableLifetime(this.querySettings.getDestinationDatasetExpirationTime());
-      String location = this.connection.getLocation();
-      if (location != null && !location.isEmpty()) {
-        datasetInfoBuilder.setLocation(location);
-      }
-      bigQuery.create(datasetInfoBuilder.build());
+    if (dataset != null) {
+      return dataset.getLocation();
     }
+    LOG.info("Creating a hidden dataset: %s ", datasetName);
+    DatasetInfo.Builder datasetInfoBuilder =
+        DatasetInfo.newBuilder(datasetName)
+            .setDefaultTableLifetime(this.querySettings.getDestinationDatasetExpirationTime());
+    String location = this.connection.getLocation();
+    if (location != null && !location.isEmpty()) {
+      datasetInfoBuilder.setLocation(location);
+    }
+    Dataset createdDataset = bigQuery.create(datasetInfoBuilder.build());
+    return createdDataset != null ? createdDataset.getLocation() : location;
   }
 
   private String getDefaultDestinationTable() {
-    String timeOfCreation = String.valueOf(Instant.now().toEpochMilli());
-    String randomizedId = String.valueOf(new Random().nextInt(9999));
-    return DEFAULT_TABLE_NAME + timeOfCreation + randomizedId;
+    return DEFAULT_TABLE_NAME
+        + Instant.now().toEpochMilli()
+        + "_"
+        + UUID.randomUUID().toString().replace("-", "_");
   }
 
   @InternalApi
