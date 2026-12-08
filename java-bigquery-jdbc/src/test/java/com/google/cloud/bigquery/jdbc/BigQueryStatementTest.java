@@ -1976,8 +1976,7 @@ public class BigQueryStatementTest {
           "^temp_table_\\d+_[0-9a-f]{8}_[0-9a-f]{4}_[0-9a-f]{4}_[0-9a-f]{4}_[0-9a-f]{12}$");
   private static final String SCRATCH_DATASET = "scratch_dataset";
 
-  private void configureLargeResults(
-      String datasetName, String tableName, String datasetLocation) {
+  private void configureLargeResults(String datasetName, String tableName, String datasetLocation) {
     doReturn(true).when(bigQueryConnection).isAllowLargeResults();
     doReturn(datasetName).when(bigQueryConnection).getDestinationDataset();
     doReturn(tableName).when(bigQueryConnection).getDestinationTable();
@@ -2058,10 +2057,26 @@ public class BigQueryStatementTest {
 
   private static Stream<Arguments> destinationDatasetLocationFallbackCases() {
     return Stream.of(
-        Arguments.of("unset_connection_location_uses_existing_dataset", null, true, "europe-west3", "europe-west3"),
-        Arguments.of("empty_connection_location_uses_existing_dataset", "", true, "europe-west3", "europe-west3"),
-        Arguments.of("explicit_connection_location_takes_precedence", "US", true, "europe-west3", "US"),
-        Arguments.of("unset_connection_location_uses_created_dataset", null, false, "asia-northeast1", "asia-northeast1"));
+        Arguments.of(
+            "unset_connection_location_uses_existing_dataset",
+            null,
+            true,
+            "europe-west3",
+            "europe-west3"),
+        Arguments.of(
+            "empty_connection_location_uses_existing_dataset",
+            "",
+            true,
+            "europe-west3",
+            "europe-west3"),
+        Arguments.of(
+            "explicit_connection_location_takes_precedence", "US", true, "europe-west3", "US"),
+        Arguments.of(
+            "unset_connection_location_uses_created_dataset",
+            null,
+            false,
+            "asia-northeast1",
+            "asia-northeast1"));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -2145,8 +2160,7 @@ public class BigQueryStatementTest {
     verify(bigquery).queryWithTimeout(configCaptor.capture(), jobIdCaptor.capture(), any());
     QueryJobConfiguration capturedConfig = configCaptor.getValue();
     assertEquals(
-        TableId.of("_google_jdbc", "legacy_explicit_table"),
-        capturedConfig.getDestinationTable());
+        TableId.of("_google_jdbc", "legacy_explicit_table"), capturedConfig.getDestinationTable());
     assertEquals(JobInfo.WriteDisposition.WRITE_TRUNCATE, capturedConfig.getWriteDisposition());
     assertEquals("europe-west3", jobIdCaptor.getValue().getLocation());
     assertNotNull(jobIdCaptor.getValue().getJob());
