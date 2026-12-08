@@ -52,8 +52,10 @@ class HttpJsonApiExceptionFactory {
   ApiException create(Throwable throwable) {
     if (throwable instanceof HttpResponseException) {
       HttpResponseException e = (HttpResponseException) throwable;
-      StatusCode statusCode = HttpJsonStatusCode.of(e.getStatusCode());
-      boolean canRetry = retryableCodes.contains(statusCode.getCode());
+      int httpStatusCode = e.getStatusCode();
+      StatusCode statusCode = HttpJsonStatusCode.of(httpStatusCode);
+      boolean canRetry =
+          !isRedirectStatusCode(httpStatusCode) && retryableCodes.contains(statusCode.getCode());
       String message = e.getStatusMessage();
       Status status = HttpJsonErrorParser.parseStatus(e.getContent());
 
@@ -72,9 +74,11 @@ class HttpJsonApiExceptionFactory {
           message, throwable, statusCode, canRetry, errorDetails);
     } else if (throwable instanceof HttpJsonStatusRuntimeException) {
       HttpJsonStatusRuntimeException e = (HttpJsonStatusRuntimeException) throwable;
-      StatusCode statusCode = HttpJsonStatusCode.of(e.getStatusCode());
-      return createApiException(
-          throwable, statusCode, e.getMessage(), retryableCodes.contains(statusCode.getCode()));
+      int httpStatusCode = e.getStatusCode();
+      StatusCode statusCode = HttpJsonStatusCode.of(httpStatusCode);
+      boolean canRetry =
+          !isRedirectStatusCode(httpStatusCode) && retryableCodes.contains(statusCode.getCode());
+      return createApiException(throwable, statusCode, e.getMessage(), canRetry);
     } else if (throwable instanceof CancellationException) {
       return ApiExceptionFactory.createException(
           throwable, HttpJsonStatusCode.of(Code.CANCELLED), false);
@@ -85,6 +89,10 @@ class HttpJsonApiExceptionFactory {
       return ApiExceptionFactory.createException(
           throwable, HttpJsonStatusCode.of(StatusCode.Code.UNKNOWN), false);
     }
+  }
+
+  private static boolean isRedirectStatusCode(int httpStatusCode) {
+    return httpStatusCode >= 300 && httpStatusCode < 400;
   }
 
   private ApiException createApiException(

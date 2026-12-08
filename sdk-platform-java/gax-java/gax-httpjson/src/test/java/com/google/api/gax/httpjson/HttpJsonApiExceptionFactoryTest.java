@@ -187,4 +187,38 @@ class HttpJsonApiExceptionFactoryTest {
     assertThat(((HttpResponseException) apiException.getCause()).getContent())
         .contains("'123-invalid' is not a valid customer ID.");
   }
+
+  @Test
+  void testCreate_httpResponseRedirectIsNeverRetryableEvenWhenUnknownIsRetryable() {
+    HttpJsonApiExceptionFactory factory =
+        new HttpJsonApiExceptionFactory(ImmutableSet.of(Code.UNKNOWN));
+
+    ApiException lowerBound =
+        factory.create(
+            new HttpResponseException.Builder(300, "Redirect", new HttpHeaders()).build());
+    ApiException upperBound =
+        factory.create(
+            new HttpResponseException.Builder(399, "Redirect", new HttpHeaders()).build());
+
+    assertThat(lowerBound.isRetryable()).isFalse();
+    assertThat(lowerBound.getStatusCode().getTransportCode()).isEqualTo(300);
+    assertThat(upperBound.isRetryable()).isFalse();
+    assertThat(upperBound.getStatusCode().getTransportCode()).isEqualTo(399);
+  }
+
+  @Test
+  void testCreate_statusRuntimeRedirectIsNeverRetryableEvenWhenUnknownIsRetryable() {
+    HttpJsonApiExceptionFactory factory =
+        new HttpJsonApiExceptionFactory(ImmutableSet.of(Code.UNKNOWN));
+
+    ApiException lowerBound =
+        factory.create(new HttpJsonStatusRuntimeException(300, "Redirect", null));
+    ApiException upperBound =
+        factory.create(new HttpJsonStatusRuntimeException(399, "Redirect", null));
+
+    assertThat(lowerBound.isRetryable()).isFalse();
+    assertThat(lowerBound.getStatusCode().getTransportCode()).isEqualTo(300);
+    assertThat(upperBound.isRetryable()).isFalse();
+    assertThat(upperBound.getStatusCode().getTransportCode()).isEqualTo(399);
+  }
 }

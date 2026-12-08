@@ -67,9 +67,14 @@ public class MetadataConfig {
   }
 
   public static String getAttribute(String attributeName) {
+    return getAttribute(METADATA_URL, attributeName);
+  }
+
+  static String getAttribute(String metadataBaseUrl, String attributeName) {
     try {
-      URL url = new URL(METADATA_URL + attributeName);
+      URL url = new URL(metadataBaseUrl + attributeName);
       HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+      connection.setInstanceFollowRedirects(false);
       connection.setConnectTimeout(TIMEOUT_MS);
       connection.setReadTimeout(TIMEOUT_MS);
       connection.setRequestProperty("Metadata-Flavor", "Google");
