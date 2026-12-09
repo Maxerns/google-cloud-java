@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
@@ -89,6 +90,7 @@ class RemoteRpc {
         rpcCount.incrementAndGet();
         ProtoHttpContent payload = new ProtoHttpContent(request);
         HttpRequest httpRequest = client.buildPostRequest(resolveURL(methodName), payload);
+        httpRequest.setFollowRedirects(false);
         setHeaders(request, httpRequest, projectId, databaseId);
         // Don't throw an HTTPResponseException on error. It converts the response to a String and
         // throws away the original, whereas we need the raw bytes to parse it as a proto.
@@ -192,14 +194,22 @@ class RemoteRpc {
       Charset contentCharset,
       Throwable cause,
       int httpStatusCode) {
-    if (!contentType.equals("application/x-protobuf")) {
+    if (!"application/x-protobuf".equals(contentType)) {
       String responseContent;
-      try {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        IOUtils.copy(content, out, false);
-        responseContent = out.toString(contentCharset.name());
-      } catch (IOException e) {
+      if (content == null) {
         responseContent = "";
+      } else {
+        try {
+          ByteArrayOutputStream out = new ByteArrayOutputStream();
+          IOUtils.copy(content, out, false);
+          String charsetName = StandardCharsets.UTF_8.name();
+          if (contentCharset != null) {
+            charsetName = contentCharset.name();
+          }
+          responseContent = out.toString(charsetName);
+        } catch (IOException e) {
+          responseContent = "";
+        }
       }
       return makeException(
           url,
