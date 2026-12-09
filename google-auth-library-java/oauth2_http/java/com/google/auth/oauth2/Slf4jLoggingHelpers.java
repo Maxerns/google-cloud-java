@@ -73,7 +73,8 @@ class Slf4jLoggingHelpers {
             "subject_token",
             "actor_token",
             "access_boundary_session_key",
-            "id_token"));
+            "id_token",
+            "location"));
   }
 
   static void logRequest(HttpRequest request, LoggerProvider loggerProvider, String message) {
@@ -191,7 +192,7 @@ class Slf4jLoggingHelpers {
    * @return a map containing the safely parsed and optionally masked context
    */
   @SuppressWarnings("unchecked")
-  private static Map<String, Object> parseGenericData(Map<String, Object> data) {
+  static Map<String, Object> parseGenericData(Map<String, Object> data) {
     Map<String, Object> contextMap = new HashMap<>();
     data.forEach(
         (key, val) -> {
