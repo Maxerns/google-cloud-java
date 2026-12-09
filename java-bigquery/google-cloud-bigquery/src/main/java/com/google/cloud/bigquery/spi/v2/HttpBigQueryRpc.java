@@ -83,7 +83,10 @@ import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @InternalExtensionOnly
@@ -1989,9 +1992,12 @@ public class HttpBigQueryRpc implements BigQueryRpc {
     HttpRequestFactory requestFactory = bigquery.getRequestFactory();
     HttpRequest httpRequest =
         requestFactory.buildPostRequest(url, new JsonHttpContent(jsonFactory, loadJob));
+    httpRequest.setFollowRedirects(false);
     httpRequest.getHeaders().set("X-Upload-Content-Value", "application/octet-stream");
     HttpResponse response = httpRequest.execute();
-    return response.getHeaders().getLocation();
+    String location = response.getHeaders().getLocation();
+    validateUploadUrl(location);
+    return location;
   }
 
   @Override
@@ -2018,11 +2024,12 @@ public class HttpBigQueryRpc implements BigQueryRpc {
     if (length == 0) {
       return null;
     }
-    GenericUrl url = new GenericUrl(uploadId);
+    GenericUrl url = validateUploadUrl(uploadId);
     HttpRequest httpRequest =
         bigquery
             .getRequestFactory()
             .buildPutRequest(url, new ByteArrayContent(null, toWrite, toWriteOffset, length));
+    httpRequest.setFollowRedirects(false);
     httpRequest.setParser(bigquery.getObjectParser());
     long limit = destOffset + length;
     StringBuilder range = new StringBuilder("bytes ");
@@ -2054,6 +2061,81 @@ public class HttpBigQueryRpc implements BigQueryRpc {
       throw new BigQueryException(code, message);
     }
     return last && response != null ? response.parseAs(Job.class) : null;
+  }
+
+  private GenericUrl validateUploadUrl(String uploadUrl) {
+    if (uploadUrl == null || uploadUrl.isEmpty()) {
+      throw new BigQueryException(0, "Resumable upload URI is missing or empty.");
+    }
+    URI expectedUri;
+    try {
+      expectedUri = new URI(options.getResolvedApiaryHost("bigquery"));
+    } catch (URISyntaxException ex) {
+      throw new BigQueryException(0, "Configured BigQuery endpoint URI is malformed.", ex);
+    }
+    URI candidateUri;
+    try {
+      candidateUri = new URI(uploadUrl);
+    } catch (URISyntaxException ex) {
+      throw new BigQueryException(0, "Resumable upload URI is malformed.");
+    }
+    if (!candidateUri.isAbsolute()) {
+      throw new BigQueryException(0, "Resumable upload URI must be absolute.");
+    }
+    String expectedScheme = normalizeScheme(expectedUri.getScheme());
+    String candidateScheme = normalizeScheme(candidateUri.getScheme());
+    if (!"http".equals(candidateScheme) && !"https".equals(candidateScheme)) {
+      throw new BigQueryException(0, "Resumable upload URI uses an unsupported scheme.");
+    }
+    if ("https".equals(expectedScheme) && !"https".equals(candidateScheme)) {
+      throw new BigQueryException(0, "Resumable upload URI must not downgrade from https to http.");
+    }
+    if (!candidateScheme.equals(expectedScheme)) {
+      throw new BigQueryException(
+          0, "Resumable upload URI scheme does not match the configured BigQuery endpoint.");
+    }
+    if (candidateUri.getRawUserInfo() != null) {
+      throw new BigQueryException(0, "Resumable upload URI must not contain user info.");
+    }
+    String expectedHost = expectedUri.getHost();
+    String candidateHost = candidateUri.getHost();
+    if (expectedHost == null
+        || candidateHost == null
+        || !expectedHost.equalsIgnoreCase(candidateHost)) {
+      throw new BigQueryException(
+          0, "Resumable upload URI host does not match the configured BigQuery endpoint.");
+    }
+    if (effectivePort(expectedUri, expectedScheme)
+        != effectivePort(candidateUri, candidateScheme)) {
+      throw new BigQueryException(
+          0, "Resumable upload URI port does not match the configured BigQuery endpoint.");
+    }
+    try {
+      return new GenericUrl(uploadUrl);
+    } catch (IllegalArgumentException ex) {
+      throw new BigQueryException(0, "Resumable upload URI is malformed.");
+    }
+  }
+
+  private static String normalizeScheme(String scheme) {
+    if (scheme == null) {
+      return "";
+    }
+    return scheme.toLowerCase(Locale.ROOT);
+  }
+
+  private static int effectivePort(URI uri, String normalizedScheme) {
+    int port = uri.getPort();
+    if (port != -1) {
+      return port;
+    }
+    if ("https".equals(normalizedScheme)) {
+      return 443;
+    }
+    if ("http".equals(normalizedScheme)) {
+      return 80;
+    }
+    return -1;
   }
 
   @Override
